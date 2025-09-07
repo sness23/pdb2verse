@@ -49,9 +49,24 @@ def load_mol(path: str) -> Chem.Mol:
         mol = Chem.MolFromPDBFile(path, removeHs=False, sanitize=False)
     if mol is None:
         raise RuntimeError("Failed to parse structure.")
+    
     rdDetermineBonds.DetermineConnectivity(mol)
-    rdDetermineBonds.DetermineBonds(mol, useHueckel=True, allowChargedFragments=True)
-    Chem.SanitizeMol(mol)
+    
+    try:
+        rdDetermineBonds.DetermineBonds(mol, useHueckel=True, allowChargedFragments=True)
+        Chem.SanitizeMol(mol)
+    except Exception as e:
+        print(f"Warning: Bond determination failed ({e}), trying without charge matching...")
+        try:
+            rdDetermineBonds.DetermineBonds(mol, useHueckel=False, allowChargedFragments=True)
+            Chem.SanitizeMol(mol)
+        except Exception as e2:
+            print(f"Warning: Still failed ({e2}), proceeding with connectivity-only bonds...")
+            try:
+                Chem.SanitizeMol(mol, sanitizeOps=Chem.SanitizeFlags.SANITIZE_ALL ^ Chem.SanitizeFlags.SANITIZE_VALENCES)
+            except Exception:
+                pass
+    
     return mol
 
 def extract_atoms_bonds(mol: Chem.Mol, cm_per_A: float, max_bonds_per_atom: int):
@@ -107,6 +122,9 @@ def write_molecule_data_verse(path: str, name: str, atoms: List[dict], bonds: Li
     for b in bonds:
         bond_rows.append(f'    (a:{b["a"]}, b:{b["b"]}, order:{b["order"]})')
 
+    atoms_joined = ',\n'.join(atom_rows)
+    bonds_joined = ',\n'.join(bond_rows)
+
     verse = f"""using {{ /UnrealEngine.com/Temporary/SpatialMath }}
 
 # Auto-generated data for {name}
@@ -124,11 +142,11 @@ bond := struct:
     order: int
 
 ATOMS : []atom = array:
-{',\\n'.join(atom_rows)}
+{atoms_joined}
 ;
 
 BONDS : []bond = array:
-{',\\n'.join(bond_rows)}
+{bonds_joined}
 ;
 
 # Shared helpers so devices don't have to re-declare them
@@ -145,11 +163,11 @@ distance(a:vector3, b:vector3):float = Length(b - a)
 rotation_from_to(from:vector3, to:vector3):rotation =
     dotv := Dot(from, to)
     if (dotv > 0.999):
-        return rotation{}
+        return rotation{{}}
     if (dotv < -0.999):
-        axis := Normalize(Cross(from, vector3{{1.0,0.0,0.0}}))
+        axis := Normalize(Cross(from, vector3{{{{1.0,0.0,0.0}}}}))
         if (Length(axis) < 1e-6):
-            axis := Normalize(Cross(from, vector3{{0.0,1.0,0.0}}))
+            axis := Normalize(Cross(from, vector3{{{{0.0,1.0,0.0}}}}))
         return MakeRotationFromAxisAngle(axis, 180.0)
     axis := Normalize(Cross(from, to))
     angle_deg := Acos(dotv) * 180.0 / 3.1415926535
